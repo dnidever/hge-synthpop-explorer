@@ -23,6 +23,8 @@ import io
 import netrc
 import os
 from pathlib import Path
+import urllib.error
+import urllib.request
 from urllib.parse import urlparse
 
 import duckdb
@@ -33,10 +35,24 @@ import streamlit as st
 from plotly.colors import sample_colorscale
 
 HERE = Path(__file__).resolve().parent
-DATA = os.environ.get('SYNTHPOP_DATA', str(HERE.parent / 'hge_111926_parquet')).rstrip('/')
+
+
+def setting(name, default):
+    """Environment variable, else a top-level Streamlit secret, else the default."""
+    if name in os.environ:
+        return os.environ[name]
+    try:
+        if name in st.secrets:
+            return str(st.secrets[name])
+    except Exception:  # no secrets file
+        pass
+    return default
+
+
+DATA = setting('SYNTHPOP_DATA', str(HERE.parent / 'hge_111926_parquet')).strip().rstrip('/')
 REMOTE = DATA.startswith(('http://', 'https://', 's3://', 'gs://'))
-ALLOW_SQL = os.environ.get('SYNTHPOP_ALLOW_SQL', '1') == '1'
-EXPORT_LIMIT = int(os.environ.get('SYNTHPOP_EXPORT_LIMIT', 500_000))
+ALLOW_SQL = setting('SYNTHPOP_ALLOW_SQL', '1') == '1'
+EXPORT_LIMIT = int(setting('SYNTHPOP_EXPORT_LIMIT', 500_000))
 
 # --- populations -----------------------------------------------------------------------
 POPS = [  # index, name, description
@@ -136,6 +152,38 @@ def open_db():
     return con
 
 
+def data_problem(err):
+    """Explain why the catalog can't be read, without revealing the login."""
+    lines = [f'**Data source:** `{DATA}`']
+    if not REMOTE:
+        lines.append('This is a local path. On Streamlit Cloud, set `SYNTHPOP_DATA` (a top-level '
+                     'secret) to the catalog URL.')
+    elif DATA.startswith(('http://', 'https://')):
+        login = http_login()
+        lines.append(f"**Login found:** {'yes' if login else 'no'}")
+        url = DATA + '/fields.parquet'
+        req = urllib.request.Request(url, method='HEAD')
+        if login:
+            req.add_header('Authorization', 'Basic ' + base64.b64encode(
+                f'{login[0]}:{login[1]}'.encode()).decode())
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                lines.append(f'**HTTP check of fields.parquet:** {r.status}')
+        except urllib.error.HTTPError as e:
+            hint = {401: ' (login missing or rejected)', 403: ' (forbidden: the server may '
+                    'block this host)', 404: ' (not found: check the URL)'}.get(e.code, '')
+            lines.append(f'**HTTP check of fields.parquet:** {e.code}{hint}')
+        except Exception as e:  # DNS, timeout, refused
+            lines.append(f'**HTTP check of fields.parquet:** could not connect '
+                         f'({type(e).__name__}): the server may not be reachable from here')
+    msg = str(err)
+    if login := http_login():
+        for secret in (login[1], base64.b64encode(f'{login[0]}:{login[1]}'.encode()).decode()):
+            msg = msg.replace(secret, '***')
+    lines.append(f'**DuckDB error:** `{type(err).__name__}: {msg[:500]}`')
+    return '\n\n'.join(lines)
+
+
 @st.cache_data
 def load_fields():
     f = open_db().execute(f'SELECT * FROM read_parquet({sql_str(DATA + "/fields.parquet")})').df()
@@ -169,7 +217,12 @@ def fmt(x):
 
 # --- page ------------------------------------------------------------------------------
 st.set_page_config(page_title='HGE synthpop explorer', layout='wide')
-fields = load_fields()
+try:
+    fields = load_fields()
+except Exception as err:
+    st.error("Can't read the synthpop catalog.")
+    st.markdown(data_problem(err))
+    st.stop()
 
 
 def on_map_select():
