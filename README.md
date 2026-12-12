@@ -28,22 +28,25 @@ SYNTHPOP_ALLOW_SQL=0 streamlit run app.py
 DuckDB reads only the columns and row groups each query needs. A single field takes about a
 second; the whole footprint takes about 40 s on first load (results are then cached).
 
-The login (HTTP Basic) is taken from the first of these that is set; it is never shown in the app:
+**Login.** When the app reads from the SAS, each user logs in with their own SDSS
+collaboration (SAS) username and password. The app checks the login against the SAS and keeps
+it only in that browser session: it is not stored, logged, or shared with other users, and
+**Log out of the SAS** in the sidebar forgets it. No credentials go into the repo or into
+Streamlit secrets.
 
-1. Streamlit secrets, `.streamlit/secrets.toml` locally or the app's **Secrets** box on
-   Streamlit Cloud:
-   ```toml
-   [sas]
-   username = "..."
-   password = "..."
-   ```
-2. `SYNTHPOP_USER` and `SYNTHPOP_PASSWORD` environment variables.
-3. A `~/.netrc` entry for the data host:
-   ```
-   machine data.mirror.sdss.org
-       login ...
-       password ...
-   ```
+For local use you can skip the form by putting the login in `SYNTHPOP_USER` and
+`SYNTHPOP_PASSWORD`, or in a `~/.netrc` entry for the data host:
+
+```
+machine data.mirror.sdss.org
+    login ...
+    password ...
+```
+
+## Deploy on Streamlit Cloud
+
+Create the app at https://share.streamlit.io from this repo (`main`, `app.py`). No secrets are
+needed: with no local catalog the app reads the SAS mirror and asks each user to log in.
 
 In remote mode the **Export** tab's Python snippet logs in the same way (from `~/.netrc`) and
 lists the selected fields' files explicitly, since HTTP has no directory listing.

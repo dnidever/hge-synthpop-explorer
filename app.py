@@ -8,17 +8,16 @@ Run:
 Environment variables:
     SYNTHPOP_DATA          catalog directory or base URL (default: ../hge_111926_parquet if it
                            exists, else the SAS mirror URL)
-    SYNTHPOP_ALLOW_SQL     "1" enables the free-form SQL box and extra-condition (default 1 for
-                           local data, 0 for remote data)
-                           field; set "0" on a public/shared server
+    SYNTHPOP_ALLOW_SQL     "1" enables the free-form SQL box and extra-condition field
+                           (default 1 for local data, 0 for remote data; keep it 0 on a
+                           shared server)
     SYNTHPOP_EXPORT_LIMIT  maximum rows in a download (default 500000)
 
-Password-protected HTTPS data (e.g. the SAS mirror,
+Password-protected HTTPS data (the default when there is no local catalog: the SAS mirror,
 https://data.mirror.sdss.org/sas/sdss6work/target/hge/hge_111926) uses HTTP Basic auth.
-The login is taken from the first of:
-    1. Streamlit secrets:   [sas] username = "...", password = "..."   (.streamlit/secrets.toml)
-    2. SYNTHPOP_USER / SYNTHPOP_PASSWORD environment variables
-    3. ~/.netrc entry for the data host
+Each user types their own SAS login into the app; it is checked against the SAS and kept only
+in that browser session. For local use the login can instead come from SYNTHPOP_USER /
+SYNTHPOP_PASSWORD or a ~/.netrc entry for the data host, and then no form is shown.
 """
 import base64
 import io
@@ -133,23 +132,11 @@ def star_file(field):
     return f'{DATA}/stars/{field}.parquet'
 
 
-def http_login():
-    """(user, password) for the data host, or None. Never logged or displayed."""
-    users, pws = ('username', 'user', 'login'), ('password', 'pass', 'passwd')
-    try:
-        # the [sas] section first, then any section, then top-level keys
-        tables = [st.secrets.get('sas')] + [v for v in st.secrets.values() if hasattr(v, 'keys')]
-        tables.append(st.secrets)
-        for t in tables:
-            if not t:
-                continue
-            low = {str(k).lower(): k for k in t.keys()}
-            u = next((t[low[k]] for k in users if k in low and t[low[k]]), None)
-            p = next((t[low[k]] for k in pws if k in low and t[low[k]]), None)
-            if u and p:
-                return str(u), str(p)
-    except Exception:  # no secrets file
-        pass
+NEEDS_LOGIN = DATA.startswith(('http://', 'https://'))
+
+
+def configured_login():
+    """(user, password) from SYNTHPOP_USER/SYNTHPOP_PASSWORD or ~/.netrc (local use), else None."""
     if os.environ.get('SYNTHPOP_USER') and os.environ.get('SYNTHPOP_PASSWORD'):
         return os.environ['SYNTHPOP_USER'], os.environ['SYNTHPOP_PASSWORD']
     try:
@@ -161,81 +148,107 @@ def http_login():
     return None
 
 
-def open_db():
+def current_login():
+    """The login typed into this browser session, else a configured one. Never displayed."""
+    return st.session_state.get('sas_login') or configured_login()
+
+
+def basic_auth(login):
+    return 'Basic ' + base64.b64encode(f'{login[0]}:{login[1]}'.encode()).decode()
+
+
+def http_status(login):
+    """HTTP status of a HEAD request for fields.parquet with this login (or None if no reply)."""
+    req = urllib.request.Request(DATA + '/fields.parquet', method='HEAD')
+    if login:
+        req.add_header('Authorization', basic_auth(login))
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:  # DNS, timeout, refused
+        return None
+
+
+def login_form():
+    """Ask for the SAS login; keep it only in this browser session's state."""
+    st.title('HGE synthpop explorer')
+    st.write('The synthpop catalog is on the SDSS Science Archive Server, which needs your '
+             'SDSS collaboration login. It is checked against the SAS and kept only for this '
+             'browser session: it is not stored, logged or shared with other users.')
+    with st.form('sas_login_form'):
+        user = st.text_input('SAS username', autocomplete='username')
+        pw = st.text_input('SAS password', type='password', autocomplete='current-password')
+        ok = st.form_submit_button('Log in', type='primary')
+    st.caption(f'Data: `{DATA}`')
+    if ok and user and pw:
+        status = http_status((user, pw))
+        if status == 200:
+            st.session_state.sas_login = (user, pw)
+            st.rerun()
+        elif status == 401:
+            st.error('The SAS rejected that username or password.')
+        elif status is None:
+            st.error("Can't reach the SAS right now; try again in a minute.")
+        else:
+            st.error(f'The SAS answered HTTP {status} for this catalog.')
+    st.stop()
+
+
+def open_db(login):
     con = duckdb.connect()
     if REMOTE:
         con.execute('INSTALL httpfs; LOAD httpfs;')
-        if DATA.startswith(('http://', 'https://')) and (login := http_login()):
-            tok = base64.b64encode(f'{login[0]}:{login[1]}'.encode()).decode()
+        if NEEDS_LOGIN and login:
             con.execute(f"CREATE SECRET synthpop_http (TYPE http, EXTRA_HTTP_HEADERS "
-                        f"MAP {{'Authorization': 'Basic {tok}'}}, SCOPE {sql_str(DATA)})")
+                        f"MAP {{'Authorization': {sql_str(basic_auth(login))}}}, SCOPE {sql_str(DATA)})")
     return con
-
-
-def secret_names():
-    """Names (never values) of the Streamlit secrets, for diagnosing configuration."""
-    try:
-        names = []
-        for k, v in st.secrets.items():
-            names.append(f'[{k}]: ' + ', '.join(map(str, v.keys())) if hasattr(v, 'keys') else str(k))
-        return '; '.join(f'`{n}`' for n in names) or 'none (the secrets are empty)'
-    except Exception as e:
-        return f'none ({type(e).__name__}: no secrets file)'
 
 
 def data_problem(err):
     """Explain why the catalog can't be read, without revealing the login."""
     lines = [f'**Data source:** `{DATA}`']
+    login = current_login()
     if not REMOTE:
-        lines.append('This is a local path. On Streamlit Cloud, set `SYNTHPOP_DATA` (a top-level '
-                     'secret) to the catalog URL.')
-    elif DATA.startswith(('http://', 'https://')):
-        login = http_login()
-        lines.append(f"**Login found:** {'yes' if login else 'no'}")
-        if not login:
-            lines.append('**Secret names the app can see** (values hidden): ' + secret_names()
-                         + '. Expected a `[sas]` section with `username` and `password`.')
-        url = DATA + '/fields.parquet'
-        req = urllib.request.Request(url, method='HEAD')
-        if login:
-            req.add_header('Authorization', 'Basic ' + base64.b64encode(
-                f'{login[0]}:{login[1]}'.encode()).decode())
-        try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                lines.append(f'**HTTP check of fields.parquet:** {r.status}')
-        except urllib.error.HTTPError as e:
-            hint = {401: ' (login missing or rejected)', 403: ' (forbidden: the server may '
-                    'block this host)', 404: ' (not found: check the URL)'}.get(e.code, '')
-            lines.append(f'**HTTP check of fields.parquet:** {e.code}{hint}')
-        except Exception as e:  # DNS, timeout, refused
-            lines.append(f'**HTTP check of fields.parquet:** could not connect '
-                         f'({type(e).__name__}): the server may not be reachable from here')
+        lines.append('This is a local path; set `SYNTHPOP_DATA` to the catalog directory or URL.')
+    elif NEEDS_LOGIN:
+        status = http_status(login)
+        hint = {401: ' (login rejected)', 403: ' (forbidden: the server may block this host)',
+                404: ' (not found: check the URL)'}.get(status, '')
+        lines.append(f'**HTTP check of fields.parquet:** '
+                     f"{status if status else 'could not connect'}{hint}")
     msg = str(err)
-    if login := http_login():
-        for secret in (login[1], base64.b64encode(f'{login[0]}:{login[1]}'.encode()).decode()):
+    if login:
+        for secret in (login[1], basic_auth(login).split()[1]):
             msg = msg.replace(secret, '***')
     lines.append(f'**DuckDB error:** `{type(err).__name__}: {msg[:500]}`')
     return '\n\n'.join(lines)
 
 
 @st.cache_data
-def load_fields():
-    f = open_db().execute(f'SELECT * FROM read_parquet({sql_str(DATA + "/fields.parquet")})').df()
+def load_fields(_login):
+    # the catalog is the same for every logged-in user, so the field list is cached once;
+    # the login is not part of the cache key (leading underscore)
+    f = open_db(_login).execute(f'SELECT * FROM read_parquet({sql_str(DATA + "/fields.parquet")})').df()
     f['short'] = f.field.str.replace('hge_111926_', '', regex=False)
     return f
 
 
-@st.cache_resource
 def connection():
-    con = open_db()
-    f = load_fields()
-    con.execute(f'CREATE VIEW stars AS SELECT * FROM read_parquet({sql_list(map(star_file, f.field))})')
-    con.register('fields', f.drop(columns='short'))
-    return con
+    """This session's DuckDB connection (it carries this user's login)."""
+    if 'con' not in st.session_state:
+        con = open_db(current_login())
+        f = load_fields(current_login())
+        con.execute(f'CREATE VIEW stars AS SELECT * FROM read_parquet({sql_list(map(star_file, f.field))})')
+        con.register('fields', f.drop(columns='short'))
+        st.session_state.con = con
+    return st.session_state.con
 
 
 @st.cache_data(show_spinner='Querying…', max_entries=200)
 def run(sql):
+    # results are shared between sessions, but only logged-in sessions get this far
     return connection().cursor().execute(sql).df()
 
 
@@ -251,12 +264,23 @@ def fmt(x):
 
 # --- page ------------------------------------------------------------------------------
 st.set_page_config(page_title='HGE synthpop explorer', layout='wide')
+if NEEDS_LOGIN and not current_login():
+    login_form()
 try:
-    fields = load_fields()
+    fields = load_fields(current_login())
 except Exception as err:
     st.error("Can't read the synthpop catalog.")
     st.markdown(data_problem(err))
     st.stop()
+
+
+def log_out():
+    for k in ('sas_login', 'con'):
+        st.session_state.pop(k, None)
+
+
+if st.session_state.get('sas_login'):
+    st.sidebar.button('Log out of the SAS', on_click=log_out)
 
 
 def on_map_select():
