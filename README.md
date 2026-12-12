@@ -50,8 +50,8 @@ lists the selected fields' files explicitly, since HTTP has no directory listing
 
 | variable | default | meaning |
 |---|---|---|
-| `SYNTHPOP_DATA` | `../hge_111926_parquet` | catalog directory or base URL |
-| `SYNTHPOP_ALLOW_SQL` | `1` | `0` disables the SQL tab and the extra-condition box (do this on any shared server: DuckDB SQL can read local files and URLs) |
+| `SYNTHPOP_DATA` | `../hge_111926_parquet` if it exists, else the SAS mirror URL | catalog directory or base URL |
+| `SYNTHPOP_ALLOW_SQL` | `1` for local data, `0` for remote | `0` disables the SQL tab and the extra-condition box (do this on any shared server: DuckDB SQL can read local files and URLs) |
 | `SYNTHPOP_EXPORT_LIMIT` | `500000` | maximum rows per download |
 
 ## What it does

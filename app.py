@@ -6,8 +6,10 @@ Run:
     streamlit run app.py
 
 Environment variables:
-    SYNTHPOP_DATA          catalog directory or base URL (default: ../hge_111926_parquet)
-    SYNTHPOP_ALLOW_SQL     "1" (default) enables the free-form SQL box and extra-condition
+    SYNTHPOP_DATA          catalog directory or base URL (default: ../hge_111926_parquet if it
+                           exists, else the SAS mirror URL)
+    SYNTHPOP_ALLOW_SQL     "1" enables the free-form SQL box and extra-condition (default 1 for
+                           local data, 0 for remote data)
                            field; set "0" on a public/shared server
     SYNTHPOP_EXPORT_LIMIT  maximum rows in a download (default 500000)
 
@@ -38,20 +40,29 @@ HERE = Path(__file__).resolve().parent
 
 
 def setting(name, default):
-    """Environment variable, else a top-level Streamlit secret, else the default."""
+    """Environment variable, else a Streamlit secret (top level or inside any section, since
+    TOML puts every key after a [section] header into that section), else the default."""
     if name in os.environ:
         return os.environ[name]
     try:
         if name in st.secrets:
             return str(st.secrets[name])
+        for v in st.secrets.values():
+            if hasattr(v, 'keys') and name in v:
+                return str(v[name])
     except Exception:  # no secrets file
         pass
     return default
 
 
-DATA = setting('SYNTHPOP_DATA', str(HERE.parent / 'hge_111926_parquet')).strip().rstrip('/')
+LOCAL_DATA = HERE.parent / 'hge_111926_parquet'
+SAS_DATA = 'https://data.mirror.sdss.org/sas/sdss6work/target/hge/hge_111926'
+# local copy if there is one, else the SAS mirror (e.g. on Streamlit Cloud)
+DATA = setting('SYNTHPOP_DATA', str(LOCAL_DATA) if LOCAL_DATA.is_dir() else SAS_DATA)
+DATA = DATA.strip().rstrip('/')
 REMOTE = DATA.startswith(('http://', 'https://', 's3://', 'gs://'))
-ALLOW_SQL = setting('SYNTHPOP_ALLOW_SQL', '1') == '1'
+# free-form SQL is off by default when serving remote (password-protected) data
+ALLOW_SQL = setting('SYNTHPOP_ALLOW_SQL', '0' if REMOTE else '1') == '1'
 EXPORT_LIMIT = int(setting('SYNTHPOP_EXPORT_LIMIT', 500_000))
 
 # --- populations -----------------------------------------------------------------------
