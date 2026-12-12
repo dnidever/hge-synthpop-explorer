@@ -28,8 +28,8 @@ SYNTHPOP_ALLOW_SQL=0 streamlit run app.py
 DuckDB reads only the columns and row groups each query needs. A single field takes about a
 second; the whole footprint takes about 40 s on first load (results are then cached).
 
-**Login.** When the app reads from the SAS, each user logs in with their own SDSS
-collaboration (SAS) username and password. The app checks the login against the SAS and keeps
+**Login.** When the app reads from the SAS, each user logs in with their own SDSS-V
+wiki username and password. The app checks the login against the SAS and keeps
 it only in that browser session: it is not stored, logged, or shared with other users, and
 **Log out of the SAS** in the sidebar forgets it. No credentials go into the repo or into
 Streamlit secrets.

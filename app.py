@@ -174,12 +174,12 @@ def http_status(login):
 def login_form():
     """Ask for the SAS login; keep it only in this browser session's state."""
     st.title('HGE synthpop explorer')
-    st.write('The synthpop catalog is on the SDSS Science Archive Server, which needs your '
-             'SDSS collaboration login. It is checked against the SAS and kept only for this '
-             'browser session: it is not stored, logged or shared with other users.')
+    st.write('The synthpop catalog is on the SDSS Science Archive Server. Log in with your '
+             '**SDSS-V wiki username and password**. They are checked against the SAS and kept '
+             'only for this browser session: they are not stored, logged or shared with other users.')
     with st.form('sas_login_form'):
-        user = st.text_input('SAS username', autocomplete='username')
-        pw = st.text_input('SAS password', type='password', autocomplete='current-password')
+        user = st.text_input('SDSS-V wiki username', autocomplete='username')
+        pw = st.text_input('SDSS-V wiki password', type='password', autocomplete='current-password')
         ok = st.form_submit_button('Log in', type='primary')
     st.caption(f'Data: `{DATA}`')
     if ok and user and pw:
@@ -188,7 +188,7 @@ def login_form():
             st.session_state.sas_login = (user, pw)
             st.rerun()
         elif status == 401:
-            st.error('The SAS rejected that username or password.')
+            st.error('The SAS rejected that username or password. Use your SDSS-V wiki login.')
         elif status is None:
             st.error("Can't reach the SAS right now; try again in a minute.")
         else:
