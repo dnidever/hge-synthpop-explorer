@@ -135,10 +135,19 @@ def star_file(field):
 
 def http_login():
     """(user, password) for the data host, or None. Never logged or displayed."""
+    users, pws = ('username', 'user', 'login'), ('password', 'pass', 'passwd')
     try:
-        s = st.secrets.get('sas')
-        if s and s.get('username') and s.get('password'):
-            return s['username'], s['password']
+        # the [sas] section first, then any section, then top-level keys
+        tables = [st.secrets.get('sas')] + [v for v in st.secrets.values() if hasattr(v, 'keys')]
+        tables.append(st.secrets)
+        for t in tables:
+            if not t:
+                continue
+            low = {str(k).lower(): k for k in t.keys()}
+            u = next((t[low[k]] for k in users if k in low and t[low[k]]), None)
+            p = next((t[low[k]] for k in pws if k in low and t[low[k]]), None)
+            if u and p:
+                return str(u), str(p)
     except Exception:  # no secrets file
         pass
     if os.environ.get('SYNTHPOP_USER') and os.environ.get('SYNTHPOP_PASSWORD'):
@@ -163,6 +172,17 @@ def open_db():
     return con
 
 
+def secret_names():
+    """Names (never values) of the Streamlit secrets, for diagnosing configuration."""
+    try:
+        names = []
+        for k, v in st.secrets.items():
+            names.append(f'[{k}]: ' + ', '.join(map(str, v.keys())) if hasattr(v, 'keys') else str(k))
+        return '; '.join(f'`{n}`' for n in names) or 'none (the secrets are empty)'
+    except Exception as e:
+        return f'none ({type(e).__name__}: no secrets file)'
+
+
 def data_problem(err):
     """Explain why the catalog can't be read, without revealing the login."""
     lines = [f'**Data source:** `{DATA}`']
@@ -172,6 +192,9 @@ def data_problem(err):
     elif DATA.startswith(('http://', 'https://')):
         login = http_login()
         lines.append(f"**Login found:** {'yes' if login else 'no'}")
+        if not login:
+            lines.append('**Secret names the app can see** (values hidden): ' + secret_names()
+                         + '. Expected a `[sas]` section with `username` and `password`.')
         url = DATA + '/fields.parquet'
         req = urllib.request.Request(url, method='HEAD')
         if login:
